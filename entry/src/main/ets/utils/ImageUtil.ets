@@ -12,6 +12,7 @@ export interface PickedImage {
 export class ImageUtil {
   /** 图库选图（PhotoViewPicker 免权限），返回 PixelMap 与元信息 */
   static async pick(editable: boolean): Promise<PickedImage | undefined> {
+    let pm: image.PixelMap | undefined = undefined;
     try {
       const picker = new photoAccessHelper.PhotoViewPicker();
       const result = await picker.select({
@@ -22,27 +23,44 @@ export class ImageUtil {
         return undefined;
       }
       const uri = result.photoUris[0];
-      const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-      const stat = fileIo.statSync(file.fd);
-      const source = image.createImageSource(file.fd);
-      // 显式要求 RGBA_8888：解码默认可能是 BGRA_8888，逐像素读色会红蓝对调
-      const pm = await source.createPixelMap({
-        editable: editable,
-        desiredPixelFormat: image.PixelMapFormat.RGBA_8888
-      });
-      const info = pm.getImageInfoSync();
-      source.release();
-      fileIo.closeSync(file);
+      const file: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+      let sizeBytes: number = 0;
+      try {
+        const stat: fileIo.Stat = await fileIo.stat(file.fd);
+        sizeBytes = stat.size;
+        const source: image.ImageSource = image.createImageSource(file.fd);
+        try {
+          // 显式要求 RGBA_8888：解码默认可能是 BGRA_8888，逐像素读色会红蓝对调
+          pm = await source.createPixelMap({
+            editable: editable,
+            desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+          });
+        } finally {
+          await source.release();
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      const info: image.ImageInfo = pm.getImageInfoSync();
       const picked: PickedImage = {
         pixelMap: pm,
         width: info.size.width,
         height: info.size.height,
-        sizeBytes: stat.size
+        sizeBytes: sizeBytes
       };
+      pm = undefined; // PixelMap 交由调用页面释放
       return picked;
     } catch (err) {
       console.error('pick image failed:', JSON.stringify(err));
       return undefined;
+    } finally {
+      if (pm !== undefined) {
+        try {
+          await pm.release();
+        } catch (err) {
+          console.error('release pixel map failed:', JSON.stringify(err));
+        }
+      }
     }
   }
 
